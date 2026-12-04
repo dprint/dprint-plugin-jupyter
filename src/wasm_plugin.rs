@@ -8,7 +8,6 @@ use dprint_core::configuration::GlobalConfiguration;
 use dprint_core::generate_plugin_code;
 use dprint_core::plugins::CheckConfigUpdatesMessage;
 use dprint_core::plugins::ConfigChange;
-use dprint_core::plugins::FileEncoding;
 use dprint_core::plugins::FileMatchingInfo;
 use dprint_core::plugins::FormatError;
 use dprint_core::plugins::FormatRange;
@@ -85,14 +84,7 @@ impl SyncPluginHandler<Configuration> for JupyterPluginHandler {
         None => Ok(None),
       }
     };
-    // the range is byte offsets into the file's bytes, which don't match the decoded text for utf-16
-    let range = match encoding {
-      FileEncoding::Utf8 => request.range,
-      FileEncoding::Utf8Bom => request
-        .range
-        .map(|range| range.start.saturating_sub(3)..range.end.saturating_sub(3)),
-      FileEncoding::Utf16Le | FileEncoding::Utf16Be => None,
-    };
+    let range = request.range.map(|range| encoding.text_range(&file_text, range));
     match range {
       Some(range) => super::format_text_range(&file_text, range, format_cell_text),
       None => super::format_text(&file_text, format_cell_text),
