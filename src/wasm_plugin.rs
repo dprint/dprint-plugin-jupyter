@@ -17,6 +17,7 @@ use dprint_core::plugins::PluginResolveConfigurationResult;
 use dprint_core::plugins::SyncFormatRequest;
 use dprint_core::plugins::SyncHostFormatRequest;
 use dprint_core::plugins::SyncPluginHandler;
+use dprint_core::plugins::decode_file_bytes;
 
 struct JupyterPluginHandler;
 
@@ -68,7 +69,7 @@ impl SyncPluginHandler<Configuration> for JupyterPluginHandler {
     request: SyncFormatRequest<Configuration>,
     mut format_with_host: impl FnMut(SyncHostFormatRequest) -> FormatResult,
   ) -> FormatResult {
-    let file_text = String::from_utf8(request.file_bytes)?;
+    let (file_text, encoding) = decode_file_bytes(request.file_bytes)?;
     let format_cell_text = |path: &Path, text: String| {
       let additional_config = ConfigKeyMap::new();
       let request = SyncHostFormatRequest {
@@ -83,11 +84,12 @@ impl SyncPluginHandler<Configuration> for JupyterPluginHandler {
         None => Ok(None),
       }
     };
-    match request.range {
+    let range = request.range.map(|range| encoding.text_range(&file_text, range));
+    match range {
       Some(range) => super::format_text_range(&file_text, range, format_cell_text),
       None => super::format_text(&file_text, format_cell_text),
     }
-    .map(|maybe_file_text| maybe_file_text.map(|file_text| file_text.into_bytes()))
+    .map(|maybe_file_text| maybe_file_text.map(|file_text| encoding.encode(file_text)))
     .map_err(FormatError::new)
   }
 }
