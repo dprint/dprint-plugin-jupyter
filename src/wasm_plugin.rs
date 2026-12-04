@@ -8,6 +8,7 @@ use dprint_core::configuration::GlobalConfiguration;
 use dprint_core::generate_plugin_code;
 use dprint_core::plugins::CheckConfigUpdatesMessage;
 use dprint_core::plugins::ConfigChange;
+use dprint_core::plugins::FileEncoding;
 use dprint_core::plugins::FileMatchingInfo;
 use dprint_core::plugins::FormatError;
 use dprint_core::plugins::FormatRange;
@@ -17,6 +18,7 @@ use dprint_core::plugins::PluginResolveConfigurationResult;
 use dprint_core::plugins::SyncFormatRequest;
 use dprint_core::plugins::SyncHostFormatRequest;
 use dprint_core::plugins::SyncPluginHandler;
+use dprint_core::plugins::decode_file_bytes;
 
 struct JupyterPluginHandler;
 
@@ -68,7 +70,7 @@ impl SyncPluginHandler<Configuration> for JupyterPluginHandler {
     request: SyncFormatRequest<Configuration>,
     mut format_with_host: impl FnMut(SyncHostFormatRequest) -> FormatResult,
   ) -> FormatResult {
-    let file_text = String::from_utf8(request.file_bytes)?;
+    let (file_text, encoding) = decode_file_bytes(request.file_bytes)?;
     let format_cell_text = |path: &Path, text: String| {
       let additional_config = ConfigKeyMap::new();
       let request = SyncHostFormatRequest {
@@ -83,11 +85,19 @@ impl SyncPluginHandler<Configuration> for JupyterPluginHandler {
         None => Ok(None),
       }
     };
-    match request.range {
+    // the range is byte offsets into the file's bytes, which don't match the decoded text for utf-16
+    let range = match encoding {
+      FileEncoding::Utf8 => request.range,
+      FileEncoding::Utf8Bom => request
+        .range
+        .map(|range| range.start.saturating_sub(3)..range.end.saturating_sub(3)),
+      FileEncoding::Utf16Le | FileEncoding::Utf16Be => None,
+    };
+    match range {
       Some(range) => super::format_text_range(&file_text, range, format_cell_text),
       None => super::format_text(&file_text, format_cell_text),
     }
-    .map(|maybe_file_text| maybe_file_text.map(|file_text| file_text.into_bytes()))
+    .map(|maybe_file_text| maybe_file_text.map(|file_text| encoding.encode(file_text)))
     .map_err(FormatError::new)
   }
 }
