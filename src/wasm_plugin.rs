@@ -8,6 +8,7 @@ use dprint_core::configuration::GlobalConfiguration;
 use dprint_core::generate_plugin_code;
 use dprint_core::plugins::CheckConfigUpdatesMessage;
 use dprint_core::plugins::ConfigChange;
+use dprint_core::plugins::FileEncoding;
 use dprint_core::plugins::FileMatchingInfo;
 use dprint_core::plugins::FormatError;
 use dprint_core::plugins::FormatRange;
@@ -85,12 +86,19 @@ impl SyncPluginHandler<Configuration> for JupyterPluginHandler {
       }
     };
     let range = request.range.map(|range| encoding.text_range(&file_text, range));
-    match range {
+    // formatting the whole file removes a UTF-8 byte order mark, but formatting a range
+    // only changes the range
+    let removes_utf8_bom = range.is_none() && encoding == FileEncoding::Utf8Bom;
+    let maybe_file_text = match range {
       Some(range) => super::format_text_range(&file_text, range, format_cell_text),
       None => super::format_text(&file_text, format_cell_text),
     }
-    .map(|maybe_file_text| maybe_file_text.map(|file_text| encoding.encode(file_text)))
-    .map_err(FormatError::new)
+    .map_err(FormatError::new)?;
+    if removes_utf8_bom {
+      // the file changes even when the text is already formatted, since the mark is removed
+      return Ok(Some(FileEncoding::Utf8.encode(maybe_file_text.unwrap_or(file_text))));
+    }
+    Ok(maybe_file_text.map(|file_text| encoding.encode(file_text)))
   }
 }
 
