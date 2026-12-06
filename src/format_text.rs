@@ -116,13 +116,22 @@ fn format_root(
 ) -> Option<String> {
   let root_obj = root_value.as_object()?;
   let maybe_default_language = get_metadata_language(root_obj);
+  let newline = get_newline(input_text);
   let cells = root_value.as_object()?.get_array("cells")?;
 
   let text_changes: Vec<TextChange> = cells
     .elements
     .iter()
     .filter(|element| range.is_none_or(|range| touches(element.start()..element.end(), range)))
-    .filter_map(|element| get_cell_text_change(input_text, element, maybe_default_language, &mut format_with_host))
+    .filter_map(|element| {
+      get_cell_text_change(
+        input_text,
+        element,
+        maybe_default_language,
+        newline,
+        &mut format_with_host,
+      )
+    })
     .collect();
 
   if text_changes.is_empty() {
@@ -177,6 +186,7 @@ fn get_cell_text_change(
   file_text: &str,
   cell: &jsonc_parser::ast::Value,
   maybe_default_language: Option<&str>,
+  newline: &str,
   format_with_host: &mut impl FnMut(&Path, String) -> HostFormatResult,
 ) -> Option<TextChange> {
   let cell = cell.as_object()?;
@@ -195,7 +205,7 @@ fn get_cell_text_change(
   let formatted_text = formatted_text.trim_end();
 
   let new_text = if code_block.is_array {
-    build_array_json_text(formatted_text, code_block.indent_text)
+    build_array_json_text(formatted_text, code_block.indent_text, newline)
   } else {
     serde_json::to_string(&formatted_text).unwrap()
   };
@@ -260,13 +270,14 @@ fn analyze_code_block<'a>(cell: &jsonc_parser::ast::Object<'a>, file_text: &'a s
 }
 
 /// Turn the formatted text into a json array, split up by line breaks.
-fn build_array_json_text(formatted_text: &str, indent_text: &str) -> String {
+fn build_array_json_text(formatted_text: &str, indent_text: &str, newline: &str) -> String {
   let mut new_text = String::new();
   let mut current_end_index = 0;
   for (i, line) in formatted_text.split('\n').enumerate() {
     current_end_index += line.len();
     if i > 0 {
-      new_text.push_str(",\n");
+      new_text.push(',');
+      new_text.push_str(newline);
       new_text.push_str(indent_text);
     }
     let is_last_line = current_end_index == formatted_text.len();
@@ -355,6 +366,14 @@ fn is_fallback_extension(language: &str) -> bool {
     && language.chars().all(|c| c.is_ascii_alphanumeric())
     // never format a cell as a notebook, which would recurse into this plugin
     && language != "ipynb"
+}
+
+/// Gets the newline the file uses, based on its first line break.
+fn get_newline(file_text: &str) -> &'static str {
+  match file_text.find('\n') {
+    Some(pos) if file_text[..pos].ends_with('\r') => "\r\n",
+    _ => "\n",
+  }
 }
 
 fn get_indent_text(file_text: &str, start_pos: usize) -> &str {
@@ -603,7 +622,20 @@ mod test {
     assert_eq!(
       output.as_deref(),
       Some(
-        "{\r\n \"cells\": [\r\n  {\r\n   \"cell_type\": \"markdown\",\r\n   \"source\": [\r\n    \"a\\r\\n\",\n    \"b_formatted\"\r\n   ]\r\n  },\r\n  {\r\n   \"cell_type\": \"markdown\",\r\n   \"source\": \"c\"\r\n  }\r\n ]\r\n}\r\n"
+        "{\r\n \"cells\": [\r\n  {\r\n   \"cell_type\": \"markdown\",\r\n   \"source\": [\r\n    \"a\\r\\n\",\r\n    \"b_formatted\"\r\n   ]\r\n  },\r\n  {\r\n   \"cell_type\": \"markdown\",\r\n   \"source\": \"c\"\r\n  }\r\n ]\r\n}\r\n"
+      )
+    );
+  }
+
+  #[test]
+  fn formats_with_carriage_return_line_feeds() {
+    // the spec files can't express this since they normalize line endings
+    let input_text = "{\r\n \"cells\": [\r\n  {\r\n   \"cell_type\": \"markdown\",\r\n   \"source\": [\r\n    \"a\"\r\n   ]\r\n  }\r\n ]\r\n}\r\n";
+    let output = format_text(input_text, |_, text| Ok(Some(format!("{}\nb\nc\n", text)))).unwrap();
+    assert_eq!(
+      output.as_deref(),
+      Some(
+        "{\r\n \"cells\": [\r\n  {\r\n   \"cell_type\": \"markdown\",\r\n   \"source\": [\r\n    \"a\\n\",\r\n    \"b\\n\",\r\n    \"c\"\r\n   ]\r\n  }\r\n ]\r\n}\r\n"
       )
     );
   }
