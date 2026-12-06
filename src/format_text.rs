@@ -205,7 +205,7 @@ fn get_cell_text_change(
   let formatted_text = formatted_text.trim_end();
 
   let new_text = if code_block.is_array {
-    build_array_json_text(formatted_text, code_block.indent_text, newline)
+    build_array_json_text(formatted_text, code_block.line_separator, newline)
   } else {
     serde_json::to_string(&formatted_text).unwrap()
   };
@@ -220,13 +220,23 @@ struct CodeBlockText<'a> {
   // Can be either a string or an array of strings.
   // (https://github.com/jupyter/nbformat/blob/0708dd627d9ef81b12f231defb0d94dd7e80e3f4/nbformat/v4/nbformat.v4.5.schema.json#L460C7-L468C8)
   is_array: bool,
-  indent_text: &'a str,
+  line_separator: LineSeparator<'a>,
   replace_range: Range<usize>,
   source: String,
 }
 
+/// What goes between the strings of a source array.
+#[derive(Clone, Copy)]
+enum LineSeparator<'a> {
+  /// Each string is on its own line, indented with this text.
+  NewLine { indent_text: &'a str },
+  /// The strings are on the same line as the array's open bracket, separated
+  /// by this text (ex. `,` or `, `).
+  SameLine(&'a str),
+}
+
 fn analyze_code_block<'a>(cell: &jsonc_parser::ast::Object<'a>, file_text: &'a str) -> Option<CodeBlockText<'a>> {
-  let mut indent_text = "";
+  let mut line_separator = LineSeparator::NewLine { indent_text: "" };
   let mut replace_range = Range::default();
   let mut is_array = false;
   let cell_source = match &cell.get("source")?.value {
@@ -240,7 +250,7 @@ fn analyze_code_block<'a>(cell: &jsonc_parser::ast::Object<'a>, file_text: &'a s
       for (i, element) in items.elements.iter().enumerate() {
         let string_lit = element.as_string_lit()?;
         if i == 0 {
-          indent_text = get_indent_text(file_text, string_lit.range.start);
+          line_separator = get_line_separator(file_text, items);
           replace_range.start = string_lit.range.start;
         }
         if i == items.elements.len() - 1 {
@@ -263,22 +273,27 @@ fn analyze_code_block<'a>(cell: &jsonc_parser::ast::Object<'a>, file_text: &'a s
   };
   Some(CodeBlockText {
     is_array,
-    indent_text,
+    line_separator,
     replace_range,
     source: cell_source,
   })
 }
 
 /// Turn the formatted text into a json array, split up by line breaks.
-fn build_array_json_text(formatted_text: &str, indent_text: &str, newline: &str) -> String {
+fn build_array_json_text(formatted_text: &str, line_separator: LineSeparator, newline: &str) -> String {
   let mut new_text = String::new();
   let mut current_end_index = 0;
   for (i, line) in formatted_text.split('\n').enumerate() {
     current_end_index += line.len();
     if i > 0 {
-      new_text.push(',');
-      new_text.push_str(newline);
-      new_text.push_str(indent_text);
+      match line_separator {
+        LineSeparator::NewLine { indent_text } => {
+          new_text.push(',');
+          new_text.push_str(newline);
+          new_text.push_str(indent_text);
+        }
+        LineSeparator::SameLine(separator) => new_text.push_str(separator),
+      }
     }
     let is_last_line = current_end_index == formatted_text.len();
     new_text.push_str(
@@ -373,6 +388,26 @@ fn get_newline(file_text: &str) -> &'static str {
   match file_text.find('\n') {
     Some(pos) if file_text[..pos].ends_with('\r') => "\r\n",
     _ => "\n",
+  }
+}
+
+fn get_line_separator<'a>(file_text: &'a str, items: &jsonc_parser::ast::Array) -> LineSeparator<'a> {
+  let first_start = items.elements[0].start();
+  if file_text[items.range.start..first_start].contains('\n') {
+    return LineSeparator::NewLine {
+      indent_text: get_indent_text(file_text, first_start),
+    };
+  }
+  // keep the strings on the open bracket's line, reusing the existing separator when there is one
+  let separator = match items.elements.get(1) {
+    Some(second) => &file_text[items.elements[0].end()..second.start()],
+    None => ",",
+  };
+  // the comma may be missing since loose json is allowed
+  if separator.contains('\n') || !separator.contains(',') {
+    LineSeparator::SameLine(",")
+  } else {
+    LineSeparator::SameLine(separator)
   }
 }
 
@@ -637,6 +672,29 @@ mod test {
       Some(
         "{\r\n \"cells\": [\r\n  {\r\n   \"cell_type\": \"markdown\",\r\n   \"source\": [\r\n    \"a\\n\",\r\n    \"b\\n\",\r\n    \"c\"\r\n   ]\r\n  }\r\n ]\r\n}\r\n"
       )
+    );
+  }
+
+  #[test]
+  fn formats_source_array_on_open_bracket_line() {
+    fn format(input_text: &str) -> String {
+      format_text(input_text, |_, text| Ok(Some(format!("{}\nc\n", text))))
+        .unwrap()
+        .unwrap()
+    }
+
+    // keeps the existing separator
+    assert_eq!(
+      format("{\"cells\":[{\"cell_type\":\"markdown\",\"source\":[\"a\\n\",\"b\"]}]}"),
+      "{\"cells\":[{\"cell_type\":\"markdown\",\"source\":[\"a\\n\",\"b\\n\",\"c\"]}]}"
+    );
+    assert_eq!(
+      format("{\"cells\": [{\"cell_type\": \"markdown\", \"source\": [\"a\\n\", \"b\"]}]}"),
+      "{\"cells\": [{\"cell_type\": \"markdown\", \"source\": [\"a\\n\", \"b\\n\", \"c\"]}]}"
+    );
+    assert_eq!(
+      format("{\n \"cells\": [\n  {\n   \"cell_type\": \"markdown\",\n   \"source\": [\"a\"]\n  }\n ]\n}\n"),
+      "{\n \"cells\": [\n  {\n   \"cell_type\": \"markdown\",\n   \"source\": [\"a\\n\",\"c\"]\n  }\n ]\n}\n"
     );
   }
 
