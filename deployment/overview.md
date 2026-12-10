@@ -1,6 +1,8 @@
-Formats code blocks in Jupyter Notebooks.
+Formats the code blocks in Jupyter notebooks with your other plugins.
 
-## Install and Setup
+Formats .ipynb files.
+
+## Install and setup
 
 In your project's directory with a dprint.json file, run:
 
