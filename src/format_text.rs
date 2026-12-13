@@ -312,9 +312,19 @@ fn build_array_json_text(formatted_text: &str, line_separator: LineSeparator, ne
   new_text
 }
 
+/// Gets the language of the notebook's code cells.
+///
+/// A notebook that hasn't been run with a kernel may not have `language_info`,
+/// so this falls back to the kernelspec's language, which is what VS Code and
+/// Ruff do. Like VS Code, an empty name also falls back.
 fn get_metadata_language<'a>(root_obj: &'a jsonc_parser::ast::Object<'a>) -> Option<&'a str> {
-  let language_info = root_obj.get_object("metadata")?.get_object("language_info")?;
-  Some(&language_info.get_string("name")?.value)
+  let metadata = root_obj.get_object("metadata")?;
+  let language = metadata
+    .get_object("language_info")
+    .and_then(|language_info| language_info.get_string("name"))
+    .filter(|name| !name.value.is_empty())
+    .or_else(|| metadata.get_object("kernelspec")?.get_string("language"))?;
+  Some(&language.value)
 }
 
 fn get_cell_vscode_language_id<'a>(cell: &'a jsonc_parser::ast::Object<'a>) -> Option<&'a str> {
