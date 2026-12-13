@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 
+use crate::python;
 use crate::text_changes::TextChange;
 use crate::text_changes::apply_text_changes;
 use jsonc_parser::CollectOptions;
@@ -200,12 +201,21 @@ fn get_cell_text_change(
   })?;
   let code_block = analyze_code_block(cell, file_text)?;
   let file_path = language_to_path(cell_language)?;
+  // python formatters remove a semicolon after the last statement, but jupyter
+  // uses it to hide the cell's output, so it's put back after formatting
+  let has_trailing_semicolon =
+    file_path.extension().is_some_and(|ext| ext == "py") && python::has_trailing_semicolon(&code_block.source);
   let formatted_text = format_with_host(&file_path, code_block.source).ok()??;
   // many plugins will add a final newline, but that doesn't look nice in notebooks, so trim it off
   let formatted_text = formatted_text.trim_end();
+  let formatted_text = if has_trailing_semicolon {
+    python::add_trailing_semicolon(formatted_text)
+  } else {
+    Cow::Borrowed(formatted_text)
+  };
 
   let new_text = if code_block.is_array {
-    build_array_json_text(formatted_text, code_block.line_separator, newline)
+    build_array_json_text(&formatted_text, code_block.line_separator, newline)
   } else {
     serde_json::to_string(&formatted_text).unwrap()
   };
@@ -785,5 +795,46 @@ mod test {
       formatted_text,
       "{\"cells\":[{\"cell_type\":\"code\",\"metadata\":{\"vscode\":{\"languageId\":\"typescript\"}},\"outputs\":[NaN,Infinity,-Infinity],\"source\":\"let x = 5;_formatted\"}]}"
     );
+  }
+
+  #[test]
+  fn keeps_semicolon_that_hides_output_of_python_cell() {
+    fn format(language: &str, source: serde_json::Value) -> serde_json::Value {
+      let input_text = serde_json::json!({
+        "cells": [{
+          "cell_type": "code",
+          "metadata": { "vscode": { "languageId": language } },
+          "source": source,
+        }],
+      })
+      .to_string();
+      // removes semicolons like a python formatter does
+      let output = format_text(&input_text, |_, text| {
+        Ok(Some(match text.as_str() {
+          "for i in x: print(i);" => "for i in x:\n    print(i)\n".to_string(),
+          _ => format!("{}\n", text.replace(';', "")),
+        }))
+      })
+      .unwrap()
+      .unwrap();
+      let mut output: serde_json::Value = serde_json::from_str(&output).unwrap();
+      output["cells"][0]["source"].take()
+    }
+
+    assert_eq!(format("python", "plt.plot(x);".into()), "plt.plot(x);");
+    assert_eq!(format("python", "x = 1;  # comment".into()), "x = 1;  # comment");
+    assert_eq!(
+      format("python", serde_json::json!(["import x\n", "x.y();\n", "# comment"])),
+      serde_json::json!(["import x\n", "x.y();\n", "# comment"])
+    );
+    // the semicolon hides nothing when the last statement is a block
+    assert_eq!(format("python", "if x:\n    y;".into()), "if x:\n    y");
+    assert_eq!(
+      format("python", "for i in x: print(i);".into()),
+      "for i in x:\n    print(i)"
+    );
+    assert_eq!(format("python", "x".into()), "x");
+    // other languages are formatted as they are
+    assert_eq!(format("typescript", "x;".into()), "x");
   }
 }
