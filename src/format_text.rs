@@ -288,7 +288,14 @@ fn analyze_code_block<'a>(cell: &jsonc_parser::ast::Object<'a>, file_text: &'a s
 
 /// Turn the formatted text into a json array, split up by line breaks.
 fn build_array_json_text(formatted_text: &str, line_separator: LineSeparator, newline: &str) -> String {
-  let mut new_text = Vec::with_capacity(formatted_text.len());
+  let separator_len = match line_separator {
+    LineSeparator::NewLine { indent_text } => 1 + newline.len() + indent_text.len(),
+    LineSeparator::SameLine(separator) => separator.len(),
+  };
+  // each line break becomes an escape, a closing quote, the separator and an
+  // opening quote, so this is the length when nothing else needs escaping
+  let line_breaks = formatted_text.bytes().filter(|byte| *byte == b'\n').count();
+  let mut new_text = Vec::with_capacity(formatted_text.len() + 2 + line_breaks * (3 + separator_len));
   let mut current_end_index = 0;
   for (i, line) in formatted_text.split('\n').enumerate() {
     current_end_index += line.len();
