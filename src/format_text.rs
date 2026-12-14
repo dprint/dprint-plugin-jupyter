@@ -205,14 +205,12 @@ fn get_cell_text_change(
   // uses it to hide the cell's output, so it's put back after formatting
   let has_trailing_semicolon =
     file_path.extension().is_some_and(|ext| ext == "py") && python::has_trailing_semicolon(&code_block.source);
-  let formatted_text = format_with_host(&file_path, code_block.source).ok()??;
+  let mut formatted_text = format_with_host(&file_path, code_block.source).ok()??;
   // many plugins will add a final newline, but that doesn't look nice in notebooks, so trim it off
-  let formatted_text = formatted_text.trim_end();
-  let formatted_text = if has_trailing_semicolon {
-    python::add_trailing_semicolon(formatted_text)
-  } else {
-    Cow::Borrowed(formatted_text)
-  };
+  formatted_text.truncate(formatted_text.trim_end().len());
+  if has_trailing_semicolon {
+    python::add_trailing_semicolon(&mut formatted_text);
+  }
 
   let new_text = if code_block.is_array {
     build_array_json_text(&formatted_text, code_block.line_separator, newline)

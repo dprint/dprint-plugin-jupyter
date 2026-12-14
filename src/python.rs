@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::ops::Range;
 
 /// Gets whether a semicolon ends the last statement of a cell's Python code,
@@ -15,17 +14,12 @@ pub fn has_trailing_semicolon(code: &str) -> bool {
 ///
 /// Python formatters remove it since it does nothing in a Python file, so this
 /// puts it back after formatting a cell that had one.
-pub fn add_trailing_semicolon(code: &str) -> Cow<'_, str> {
-  match last_token(code) {
-    Some(token) if token.is_top_level && code.as_bytes()[token.range.start] != b';' => {
-      let end = token.range.end;
-      let mut text = String::with_capacity(code.len() + 1);
-      text.push_str(&code[..end]);
-      text.push(';');
-      text.push_str(&code[end..]);
-      Cow::Owned(text)
-    }
-    _ => Cow::Borrowed(code),
+pub fn add_trailing_semicolon(code: &mut String) {
+  if let Some(token) = last_token(code)
+    && token.is_top_level
+    && code.as_bytes()[token.range.start] != b';'
+  {
+    code.insert(token.range.end, ';');
   }
 }
 
@@ -220,7 +214,6 @@ fn skip_replacement_field(bytes: &[u8], start: usize, quote: u8, is_triple: bool
       }
       b':' if bracket_depth == 0 => return skip_format_spec(bytes, index + 1, quote, is_triple, nesting),
       b'#' => end_of_line(bytes, index),
-      b'\\' => skip_line_continuation(bytes, index),
       _ => skip_token(bytes, index, nesting)?,
     };
   }
@@ -322,6 +315,12 @@ mod test {
       "x = f\"{{}}#\";",
       "x = f\"\\{d[\"#\"]}\";",
       "\u{00f1} = '\u{00e9}';",
+      "plt.plot(x,\n         y);",
+      "x = f\"{{\";",
+      "x = 'a\\\r\nb';",
+      "if x:\n    y\n    \x0cz;",
+      "x = f\"{ {'k': 1}[\"#\"] }\";",
+      "x = t\"{d[\"#\"]}\";",
     ] {
       assert!(has_trailing_semicolon(code), "{:?}", code);
     }
@@ -369,7 +368,7 @@ mod test {
       ("x = \"a;\"", "x = \"a;\";"),
       ("x = f\"{d[\"#\"]}\"  # comment", "x = f\"{d[\"#\"]}\";  # comment"),
     ] {
-      assert_eq!(add_trailing_semicolon(code), expected, "{:?}", code);
+      assert_eq!(with_trailing_semicolon(code), expected, "{:?}", code);
     }
 
     for code in [
@@ -381,7 +380,7 @@ mod test {
       "if x:\n    y\n",
       "x = 'a",
     ] {
-      assert!(matches!(add_trailing_semicolon(code), Cow::Borrowed(_)), "{:?}", code);
+      assert_eq!(with_trailing_semicolon(code), code, "{:?}", code);
     }
   }
 
@@ -397,7 +396,7 @@ mod test {
       for (index, _) in text.char_indices().chain([(text.len(), ' ')]) {
         for code in [&text[..index], &text[index..]] {
           has_trailing_semicolon(code);
-          let len = add_trailing_semicolon(code).len();
+          let len = with_trailing_semicolon(code).len();
           assert!(len == code.len() || len == code.len() + 1, "{:?}", code);
         }
       }
@@ -406,6 +405,12 @@ mod test {
     // nested too deeply to check
     let code = format!("{};", "f\"{".repeat(10_000));
     assert!(!has_trailing_semicolon(&code));
-    assert!(matches!(add_trailing_semicolon(&code), Cow::Borrowed(_)));
+    assert_eq!(with_trailing_semicolon(&code), code);
+  }
+
+  fn with_trailing_semicolon(code: &str) -> String {
+    let mut code = code.to_string();
+    add_trailing_semicolon(&mut code);
+    code
   }
 }
