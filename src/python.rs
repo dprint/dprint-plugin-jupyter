@@ -6,7 +6,9 @@ use std::ops::Range;
 /// Like IPython, a semicolon after an indented statement doesn't count, since
 /// the last statement is then a block, which has no value to hide.
 pub fn has_trailing_semicolon(code: &str) -> bool {
-  last_token(code).is_some_and(|token| token.is_top_level && code.as_bytes()[token.range.start] == b';')
+  // most cells have no semicolon, which is quicker to find than the last token
+  code.contains(';')
+    && last_token(code).is_some_and(|token| token.is_top_level && code.as_bytes()[token.range.start] == b';')
 }
 
 /// Adds a semicolon after the last statement of the Python code, unless it's

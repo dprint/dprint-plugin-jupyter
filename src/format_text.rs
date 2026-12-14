@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
@@ -289,35 +288,30 @@ fn analyze_code_block<'a>(cell: &jsonc_parser::ast::Object<'a>, file_text: &'a s
 
 /// Turn the formatted text into a json array, split up by line breaks.
 fn build_array_json_text(formatted_text: &str, line_separator: LineSeparator, newline: &str) -> String {
-  let mut new_text = String::new();
+  let mut new_text = Vec::with_capacity(formatted_text.len());
   let mut current_end_index = 0;
   for (i, line) in formatted_text.split('\n').enumerate() {
     current_end_index += line.len();
     if i > 0 {
       match line_separator {
         LineSeparator::NewLine { indent_text } => {
-          new_text.push(',');
-          new_text.push_str(newline);
-          new_text.push_str(indent_text);
+          new_text.push(b',');
+          new_text.extend_from_slice(newline.as_bytes());
+          new_text.extend_from_slice(indent_text.as_bytes());
         }
-        LineSeparator::SameLine(separator) => new_text.push_str(separator),
+        LineSeparator::SameLine(separator) => new_text.extend_from_slice(separator.as_bytes()),
       }
     }
+    serde_json::to_writer(&mut new_text, line).unwrap();
     let is_last_line = current_end_index == formatted_text.len();
-    new_text.push_str(
-      &serde_json::to_string(
-        if is_last_line {
-          Cow::Borrowed(line)
-        } else {
-          Cow::Owned(format!("{}\n", line))
-        }
-        .as_ref(),
-      )
-      .unwrap(),
-    );
+    if !is_last_line {
+      // the line's line break goes before the closing quote
+      new_text.pop();
+      new_text.extend_from_slice(b"\\n\"");
+    }
     current_end_index += 1;
   }
-  new_text
+  String::from_utf8(new_text).unwrap()
 }
 
 /// Gets the language of the notebook's code cells.
@@ -793,6 +787,46 @@ mod test {
       formatted_text,
       "{\"cells\":[{\"cell_type\":\"code\",\"metadata\":{\"vscode\":{\"languageId\":\"typescript\"}},\"outputs\":[NaN,Infinity,-Infinity],\"source\":\"let x = 5;_formatted\"}]}"
     );
+  }
+
+  #[test]
+  fn builds_array_json_text_with_json_strings_of_lines() {
+    for text in [
+      "",
+      "a",
+      "a\nb",
+      "a\n",
+      "\n\n",
+      "a\r\nb",
+      "\"quoted\" \\back\\slash\\\n\\",
+      "\t\u{8}\u{c}\u{0}\u{1}\u{1f}\u{7f}\n\u{1b}[0m",
+      "\u{e9}\u{1f600}\u{2028}\u{2029}\n\u{feff}",
+    ] {
+      let lines = text.split('\n').collect::<Vec<_>>();
+      let expected = lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+          if i + 1 < lines.len() {
+            serde_json::to_string(&format!("{}\n", line)).unwrap()
+          } else {
+            serde_json::to_string(line).unwrap()
+          }
+        })
+        .collect::<Vec<_>>();
+      assert_eq!(
+        build_array_json_text(text, LineSeparator::SameLine(", "), "\n"),
+        expected.join(", "),
+        "{:?}",
+        text
+      );
+      assert_eq!(
+        build_array_json_text(text, LineSeparator::NewLine { indent_text: "  " }, "\r\n"),
+        expected.join(",\r\n  "),
+        "{:?}",
+        text
+      );
+    }
   }
 
   #[test]
